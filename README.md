@@ -137,19 +137,38 @@ Useful commands:
 
 The OAuth authorization-code flow uses PKCE. Follow the authorization URL printed by my-mcp oauth authorize, approve the client, then exchange the returned code using the CLI instructions.
 
-## Chrome integration
+## Authentication and connection lifecycle
 
-1. Start the MCP server once so it creates ~/.config/my-mcp/chrome-bridge.token.
-2. Open chrome://extensions in Chrome.
-3. Enable Developer mode and choose Load unpacked.
-4. Select this repository's extension/chrome-control/ directory.
-5. Open the extension's Details → Extension options page.
-6. Paste the contents of ~/.config/my-mcp/chrome-bridge.token into the token field and save.
-7. Check the browser_status tool; it should report a connected bridge.
+intoSystem has two separate authentication layers. They protect different connections and their tokens are not interchangeable.
 
-The bridge token is stored in Chrome local extension storage and the server-side token file is created with restrictive permissions. The token is not committed to Git. If you regenerate the server token, update the extension option as well.
+### MCP client → MCP server (OAuth 2.0 / PKCE)
 
-The extension can read page text/HTML, click elements, fill forms, navigate tabs, and capture the visible tab. Treat browser automation as access to the currently signed-in browser session. Review the active tab before consequential actions.
+1. Start the HTTP server on the host, normally bound to 127.0.0.1:31337. For remote use, expose it only through a trusted HTTPS tunnel or reverse proxy.
+2. Add the server's MCP endpoint to your MCP client. Use the HTTPS endpoint provided by your own tunnel when connecting remotely; do not expose port 31337 directly to the Internet.
+3. Start the OAuth authorization flow from the MCP client. The client opens the server's authorization URL, signs in/approves the requested access, and returns through the registered redirect URI.
+4. The client completes the authorization-code exchange using PKCE and stores its own access/refresh tokens. Reconnect or re-authorize in that client if its token is revoked or expires.
+5. The server's OAuth client secret and consent key are server-side secrets. Keep them in the private config or ~/.config/my-mcp/secrets.env, never in the repository or browser extension.
+
+The exact MCP endpoint and redirect URLs depend on your own deployment hostname and client. Keep redirectUri, authorizeUrl, and tokenUrl consistent with that hostname.
+
+### Chrome extension → local browser bridge (separate local token)
+
+1. Start the MCP server at least once. It creates a random token file at ~/.config/my-mcp/chrome-bridge.token.
+2. In Chrome, open chrome://extensions, enable Developer mode, and choose **Load unpacked**.
+3. Select the extension/chrome-control/ directory from this checkout. Keep that directory in place; Chrome loads the unpacked extension from it.
+4. Open the extension's **Details → Extension options** page. Paste the contents of ~/.config/my-mcp/chrome-bridge.token into the password field and choose **Save token**. Do not paste the token into chat, issues, screenshots, or source files.
+5. The options page should show **CONNECTED**. You can also call browser_status from the MCP server; it should return connected=true.
+6. The extension stores the token in Chrome local extension storage. It reconnects automatically to ws://127.0.0.1:31338 when Chrome starts or the extension service worker restarts. The server-side token file is separate and must remain available on the host.
+7. If the server token is regenerated, clear/replace the saved extension token using the new file contents. If you update extension source files, return to chrome://extensions and click the extension's Reload control.
+
+The bridge token authenticates only the local Chrome WebSocket bridge. It does not authorize the MCP client to use the HTTP server. Conversely, OAuth does not authenticate the Chrome extension.
+
+### Reboot and persistence
+
+- The supplied systemd user unit is intended to be enabled with systemctl --user enable --now my-mcp.service. When enabled, it starts with the user's systemd session; graphical desktop features require the user to log in to the graphical session.
+- Chrome remembers an unpacked extension and its local extension storage across normal browser and computer restarts. The extension reconnects after Chrome opens; this project does not itself guarantee that Chrome launches automatically.
+- Desktop/browser operations are available only while the host is on, the user session is active, the MCP service is running, and Chrome is open for browser operations.
+- The MCP client's own connector authorization is managed by that client. A host reboot does not normally erase it, but a client may require reconnection or OAuth authorization again if its session expires or is revoked.
 
 ## HTTP deployment with Cloudflare Tunnel
 
