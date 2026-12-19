@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "intoSystem MCP Chrome Bridge",
+  "version": "1.0.1",
+  "description": "Local bridge for controlling the active Chrome tab through a locally authenticated MCP service.",
+  "permissions": ["tabs", "scripting", "activeTab", "storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "options_page": "options.html"
+}

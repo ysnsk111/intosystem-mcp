@@ -1,0 +1,51 @@
+{
+  "name": "intosystem-mcp",
+  "version": "1.0.0",
+  "description": "Local-first MCP server for Linux desktop automation, development workflows, and system operations.",
+  "bin": {
+    "my-mcp": "./bin/my-mcp"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "linux",
+    "fedora",
+    "hyprland",
+    "desktop-automation",
+    "chrome",
+    "oauth"
+  ],
+  "license": "GPL-3.0-only",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.4.0",
+    "commander": "^12.1.0",
+    "node-pty": "^1.0.0",
+    "playwright": "^1.48.0",
+    "toml": "^3.0.0",
+    "uuid": "^10.0.0",
+    "ws": "^8.17.1",
+    "zod": "^3.23.8",
+    "zod-to-json-schema": "^3.25.2"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.5.0",
+    "tsx": "^4.16.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.0.0"
+  }
+}

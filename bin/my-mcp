@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+const path = require('path');
+const fs = require('fs');
+const candidates = [
+  // global install: prefix/lib/node_modules/my-mcp/dist/index.js
+  path.join(__dirname, '..', 'lib', 'node_modules', 'my-mcp', 'dist', 'index.js'),
+  // dev / npm link: prefix/bin/../dist/index.js
+  path.join(__dirname, '..', 'dist', 'index.js'),
+];
+let entry = null;
+for (const c of candidates) {
+  try { if (fs.existsSync(c)) { entry = c; break; } } catch { /* ignore */ }
+}
+if (!entry) {
+  console.error('[my-mcp] could not locate dist/index.js');
+  process.exit(1);
+}
+require(entry);

@@ -1,0 +1,41 @@
+[server]
+mode = "stdio"
+httpHost = "127.0.0.1"
+httpPort = 31337
+
+[server.oauth]
+enabled = true
+clientId = "my-mcp-local"
+clientSecret = "SET_VIA_MY_MCP_CLIENT_SECRET"
+redirectUri = "https://mcp.example.com/oauth/callback"
+authorizeUrl = "https://mcp.example.com/oauth/authorize"
+tokenUrl = "https://mcp.example.com/oauth/token"
+scope = "mcp:all"
+consentKey = "SET_VIA_MY_MCP_CONSENT_KEY"
+
+[paths]
+allow = ["~"]
+deny = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.azure", "~/.gcp", "~/.config/google-chrome", "~/.config/Chromium", "~/.mozilla", "~/.env"]
+
+[commands]
+allow = []
+deny = []
+
+[tools.groups]
+terminal = true
+filesystem = true
+git = true
+dev = true
+browser = true
+desktop = true
+system = true
+
+[tools]
+inputSimulation = false
+elevation = false
+destructive = false
+
+[limits]
+timeoutMs = 120000
+maxOutputBytes = 1048576
+maxConcurrency = 16

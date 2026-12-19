@@ -1,0 +1,20 @@
+[Unit]
+Description=intoSystem MCP HTTP server
+After=graphical-session.target
+Wants=graphical-session.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+ExecStart=/usr/bin/env my-mcp --mode http --config %h/.config/my-mcp/config.toml
+Restart=on-failure
+RestartSec=5
+Environment="WAYLAND_DISPLAY=wayland-0"
+Environment="XDG_RUNTIME_DIR=%t"
+Environment="XDG_CURRENT_DESKTOP=Hyprland"
+Environment="PATH=/usr/local/bin:/usr/bin:/bin:%h/.npm-global/bin"
+EnvironmentFile=-%h/.config/my-mcp/secrets.env
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
