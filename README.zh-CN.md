@@ -137,19 +137,38 @@ stdio 模式不要求安装全部可选桌面工具。
 
 OAuth 使用授权码 + PKCE。执行 my-mcp oauth authorize 后，按终端输出打开授权 URL 并完成授权，再按 CLI 提示交换授权码。
 
-## Chrome 集成
+## 认证与连接生命周期
 
-1. 启动一次 MCP 服务，生成 ~/.config/my-mcp/chrome-bridge.token。
-2. 在 Chrome 打开 chrome://extensions。
-3. 启用开发者模式，点击加载已解压的扩展程序。
-4. 选择仓库中的 extension/chrome-control/ 目录。
-5. 打开扩展详情 → 扩展程序选项。
-6. 将 ~/.config/my-mcp/chrome-bridge.token 的内容粘贴到令牌输入框并保存。
-7. 检查 browser_status，应显示桥接已连接。
+intoSystem 有两套彼此独立的认证机制，保护不同连接，Token 不能混用。
 
-服务端令牌文件采用严格权限；扩展令牌保存在 Chrome 本地扩展存储，不会提交到 Git。如果重新生成服务端令牌，也要更新扩展选项。
+### MCP 客户端 → MCP 服务端（OAuth 2.0 / PKCE）
 
-扩展可以读取网页文本/HTML、点击元素、填写表单、导航标签页并截取当前可见标签页。浏览器自动化使用当前 Chrome 登录会话，执行重要操作前应确认活动标签页。
+1. 在主机启动 HTTP 服务，默认监听 127.0.0.1:31337。远程连接时，只通过可信 HTTPS Tunnel 或反向代理访问，不要把 31337 端口直接暴露到公网。
+2. 在 MCP 客户端中添加服务端 MCP endpoint。远程使用时填写你自己的 Tunnel HTTPS 地址；具体路径取决于部署配置。
+3. 从 MCP 客户端发起 OAuth 授权。客户端会打开服务端授权页面，完成登录/批准后返回已登记的 redirect URI。
+4. 客户端使用 PKCE 完成 authorization-code 交换，并保存自己的 access/refresh token。如果令牌被撤销或失效，需要在该客户端重新连接或授权。
+5. OAuth client secret 和 consent key 属于服务端密钥，应保存在私有 config 或 ~/.config/my-mcp/secrets.env 中，不能提交到仓库，也不能填入 Chrome 扩展。
+
+redirectUri、authorizeUrl、tokenUrl 必须与你自己的部署 HTTPS 域名一致。MCP 客户端的 OAuth 与 Chrome Bridge Token 完全不同。
+
+### Chrome 扩展 → 本机浏览器桥接（独立本地 Token）
+
+1. 至少启动一次 MCP 服务，服务端会生成随机令牌文件：~/.config/my-mcp/chrome-bridge.token。
+2. 在 Chrome 打开 chrome://extensions，启用「开发者模式」，点击「加载已解压的扩展程序」。
+3. 选择当前 checkout 中的 extension/chrome-control/ 目录。不要移动或删除这个目录，Chrome 会从该目录加载未打包扩展。
+4. 打开扩展的「详情 → 扩展程序选项」。将令牌文件内容粘贴到密码输入框，点击「Save token」。不要把 Token 发到聊天、Issue、截图或写入源码。
+5. 选项页应显示 **CONNECTED**；也可以调用 MCP 工具 browser_status，确认 connected=true。
+6. 扩展将 Token 保存在 Chrome 本地扩展存储中。Chrome 启动或扩展 Service Worker 重启后，会自动连接 ws://127.0.0.1:31338。服务端令牌文件仍须保留在主机上。
+7. 如果服务端重新生成 Token，需要在扩展选项页清除旧值并保存新值。更新扩展源码后，打开 chrome://extensions，点击该扩展的「重新加载」按钮，使新版本生效。
+
+Bridge Token 只用于认证本机 Chrome WebSocket 桥接，不授权 MCP 客户端访问 HTTP 服务；反过来，OAuth 也不能代替 Chrome 扩展 Token。
+
+### 重启后的持久性
+
+- 提供的 systemd 用户服务可通过 systemctl --user enable --now my-mcp.service 设置为随用户会话自动启动。桌面功能需要用户登录图形会话。
+- Chrome 会记住已加载的未打包扩展及其本地扩展存储。正常重启电脑或 Chrome 不会清除扩展 Token；Chrome 再次打开后扩展会自动重连。但本项目不保证自动启动 Chrome 本身。
+- 只有主机开机、用户会话已登录、MCP 服务运行，并且 Chrome 已打开时，浏览器操作才可用。桌面操作还依赖图形会话。
+- MCP 客户端自己的连接授权由客户端管理。电脑重启通常不会清除客户端授权，但若客户端会话过期或授权被撤销，仍可能需要重新连接或 OAuth 授权。
 
 ## Cloudflare Tunnel 部署
 
