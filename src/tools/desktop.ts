@@ -71,7 +71,36 @@ export function registerDesktopTools(): void {
       const cfg = getCurrentConfig();
       const { dispatch, arg } = input;
       if (dispatch === 'exec' && !cfg.tools.elevation) throw new Error('exec_dispatch_disabled: hyprctl dispatch exec requires tools.elevation=true');
-      const res = await hyprctl(['dispatch', dispatch, ...(arg ? [arg] : [])]);
+      const version = await hyprctl(['version']);
+      const luaDispatch = /v?0\.(?:5[5-9]|[6-9]\d)\./.test(version.stdout);
+      let command: string[];
+      if (luaDispatch) {
+        const selector = arg ? JSON.stringify(arg) : undefined;
+        switch (dispatch) {
+          case 'focuswindow':
+            if (!selector) throw new Error('dispatch_argument_required: focuswindow needs a window selector');
+            command = ['dispatch', `hl.dsp.focus({ window = ${selector} })`];
+            break;
+          case 'workspace':
+            if (!selector) throw new Error('dispatch_argument_required: workspace needs a workspace selector');
+            command = ['dispatch', `hl.dsp.focus({ workspace = ${selector} })`];
+            break;
+          case 'closewindow':
+            command = ['dispatch', selector ? `hl.dsp.window.close({ window = ${selector} })` : 'hl.dsp.window.close()'];
+            break;
+          case 'togglefloating':
+            command = ['dispatch', 'hl.dsp.window.float({ action = "toggle" })'];
+            break;
+          case 'fullscreen':
+            command = ['dispatch', 'hl.dsp.window.fullscreen({ action = "toggle" })'];
+            break;
+          default:
+            throw new Error(`unsupported_dispatch_on_lua_hyprland: ${dispatch}`);
+        }
+      } else {
+        command = ['dispatch', dispatch, ...(arg ? [arg] : [])];
+      }
+      const res = await hyprctl(command);
       return { content: [{ type: 'text', text: `code=${res.code}\n${res.stdout}\n${res.stderr}` }], structuredContent: { code: res.code, stdout: res.stdout, stderr: res.stderr }, isError: res.code !== 0 };
     },
   });
@@ -269,6 +298,21 @@ export function registerDesktopTools(): void {
     if (res.code !== 0) throw new Error(`input_failed: ${res.stderr || res.stdout}`);
     return res;
   };
+  // Select cursor positioning by compositor version for cross-version support.
+  let luaCursorDispatch: boolean | undefined;
+  const warpCursor = async (x: number, y: number) => {
+    if (luaCursorDispatch === undefined) {
+      const version = await hyprctl(['version']);
+      luaCursorDispatch = /v?0\.(?:5[5-9]|[6-9]\d)\./.test(version.stdout);
+    }
+    if (luaCursorDispatch) {
+      const expression = `hl.dsp.cursor.move({ x = ${Math.round(x)}, y = ${Math.round(y)} })`;
+      const result = await hyprctl(['dispatch', expression]);
+      if (result.code !== 0) throw new Error(`cursor_warp_failed: ${result.stderr || result.stdout}`);
+      return result;
+    }
+    return runInput(['mousemove', '--absolute', '-x', String(x), '-y', String(y)]);
+  };
   // Coordinate scope must match the screenshot the agent inspected.
   const normalizedPoint = async (x: number, y: number, scope: 'monitor' | 'window' | 'desktop') => {
     const monitorsResult = await hyprctl(['monitors', '-j']);
@@ -347,7 +391,7 @@ export function registerDesktopTools(): void {
     annotations: { destructiveHint: true, openWorldHint: true },
     handler: async ({ x, y, scope }: any) => {
       const p = await normalizedPoint(x, y, scope);
-      await runInput(['mousemove', '--absolute', '-x', String(p.x), '-y', String(p.y)]);
+      await warpCursor(p.x, p.y);
       return { content: [{ type: 'text', text: `pointer moved normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, point: { x: p.x, y: p.y }, bounds: p.bounds, scope: p.scope, monitor: p.monitor, window: p.window } };
     },
   });
@@ -359,7 +403,7 @@ export function registerDesktopTools(): void {
     handler: async ({ x, y, button, scope }: any) => {
       const p = await normalizedPoint(x, y, scope);
       const code = button === 'left' ? '0xC0' : button === 'right' ? '0xC1' : '0xC2';
-      await runInput(['mousemove', '--absolute', '-x', String(p.x), '-y', String(p.y)]);
+      await warpCursor(p.x, p.y);
       await runInput(['click', code]);
       return { content: [{ type: 'text', text: `${button} click normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, point: { x: p.x, y: p.y }, bounds: p.bounds, scope: p.scope, monitor: p.monitor, window: p.window, button } };
     },
@@ -384,7 +428,7 @@ export function registerDesktopTools(): void {
     inputSchema: z.object({ x: z.number().int().min(0).max(20000), y: z.number().int().min(0).max(20000) }),
     annotations: { destructiveHint: true, openWorldHint: true },
     handler: async ({ x, y }: any) => {
-      await runInput(['mousemove', '--absolute', '-x', String(x), '-y', String(y)]);
+      await warpCursor(x, y);
       return { content: [{ type: 'text', text: `pointer moved to ${x},${y}` }], structuredContent: { x, y } };
     },
   });
