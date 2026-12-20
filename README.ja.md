@@ -271,6 +271,8 @@ my-mcp がサービスの PATH にあることを確認してください。npm 
 
 Web タスクでは Chrome 拡張ブリッジと DOM/アクセシビリティ API を使用し、物理マウスやキーボードを操作しません。`browser_screenshot` は現在のタブの可視ビューポート全体を元の解像度で返し、CSS ビューポート寸法と devicePixelRatio も提供します。チャット UI ではプレビュー画像が縮小される場合があるため、プレビューのピクセルを画面座標として使用しないでください。CSS セレクターを優先し、座標が必要な場合は `browser_click_at_normalized`（0〜10000）を使用します。ページ DOM が CSS ビューポート内で対象要素を判定します。
 
+ネイティブデスクトップのスクリーンショットでは座標範囲を明示します。`screenshot_window` はタイル/分割表示を含むアクティブウィンドウ全体とその境界を返します。この画像に対する `mouse_click_at_normalized` / `mouse_move_normalized` では `scope: "window"` を指定してください。`screenshot_monitor` は `scope: "monitor"`、`screenshot_full` は `scope: "desktop"` と組み合わせます。座標は各画像の境界内で 0〜10000 に正規化され、チャットプレビューの縮尺には依存しません。一時スクリーンショットファイルは画像返却後に削除されます。
+
 Chrome 起動前に `browser_status` と Hyprland の既存ウィンドウを確認してください。Chrome ウィンドウがあれば再利用し、存在しない場合のみ `chrome_ensure` を一度呼び出します。同じタスクで Chrome を二重起動せず、通常の Web タスクのためにワークスペースを切り替えません。
 
 MCP はユーザーの物理マウス、タッチパッド、キーボードを grab、無効化、遮断、傍受せず、evdev grab も導入しません。デスクトップ用 `ydotool` はグローバル入力でありユーザー操作と競合する可能性があるため、Web 自動化では禁止します。ネイティブ GUI でシミュレート入力が必要な場合は、事前に入力競合の可能性を説明してください。

@@ -280,6 +280,8 @@ HTTP 服务默认只绑定回环地址：
 
 网页任务统一使用 Chrome 扩展桥接和 DOM/无障碍接口，不移动物理鼠标，也不模拟键盘输入。`browser_screenshot` 返回当前标签页完整可视视口的原始截图，并附带 CSS 视口尺寸与 devicePixelRatio。聊天界面可能缩放预览图，禁止把预览图像素直接当成屏幕坐标。优先使用 CSS selector；需要坐标时使用 `browser_click_at_normalized`（0–10000），由页面 DOM 在 CSS 视口内进行命中测试。
 
+原生桌面截图现在明确区分坐标范围：`screenshot_window` 会截取完整的当前活动窗口（包括平铺/分屏窗口）并返回窗口边界；对该截图执行 `mouse_click_at_normalized` 或 `mouse_move_normalized` 时必须指定 `scope: "window"`。`screenshot_monitor` 对应 `scope: "monitor"`，`screenshot_full` 对应 `scope: "desktop"`。坐标统一为相应截图边界内的 0–10000 归一化坐标，不依赖聊天预览图的缩放比例。截图临时文件在返回图像后立即删除。
+
 启动 Chrome 前先检查 `browser_status` 和现有 Hyprland 窗口。存在 Chrome 窗口时必须复用；只有完全没有 Chrome 窗口时才调用一次 `chrome_ensure`。同一任务中不得重复启动 Chrome，也不为普通网页任务切换工作区。
 
 MCP 不会抓取、禁用、屏蔽或拦截用户的实体鼠标、触摸板或键盘，也不会安装 evdev grab。桌面级 `ydotool` 输入仍然是全局输入，可能与用户操作冲突，因此网页自动化禁止使用它。原生桌面 GUI 任务确实需要模拟输入时，必须事先告知用户可能发生输入竞争。

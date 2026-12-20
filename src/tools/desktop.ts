@@ -7,8 +7,34 @@ import { isPathAllowed, isCommandAllowed, sanitizeEnv, checkEmergencyStop } from
 import { getCurrentConfig, Config } from '../config.js';
 import { runCmd } from './exec.js';
 
-function hyprctl(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
-  return runCmd('hyprctl', args, { env: sanitizeEnv(), maxBuffer: 1024 * 1024 });
+async function hyprctl(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+  const baseEnv = sanitizeEnv();
+  const first = await runCmd('hyprctl', args, { env: baseEnv, maxBuffer: 1024 * 1024 });
+  if (first.code === 0) return first;
+
+  // systemd --user can retain a stale compositor signature after Hyprland restarts.
+  // Discover the live instance without trusting the inherited signature, then retry.
+  const discoveryEnv = { ...baseEnv };
+  delete discoveryEnv.HYPRLAND_INSTANCE_SIGNATURE;
+  const instances = await runCmd('hyprctl', ['instances'], { env: discoveryEnv, maxBuffer: 256 * 1024 });
+  const liveSignature = instances.stdout.match(/^instance\s+([^\s:]+):/m)?.[1];
+  if (!liveSignature || liveSignature === baseEnv.HYPRLAND_INSTANCE_SIGNATURE) return first;
+
+  return runCmd('hyprctl', args, {
+    env: { ...baseEnv, HYPRLAND_INSTANCE_SIGNATURE: liveSignature },
+    maxBuffer: 1024 * 1024,
+  });
+}
+
+export function normalizedCoordinatesToPoint(
+  bounds: { x: number; y: number; width: number; height: number },
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  return {
+    x: Math.round(bounds.x + (x / 10000) * Math.max(0, bounds.width - 1)),
+    y: Math.round(bounds.y + (y / 10000) * Math.max(0, bounds.height - 1)),
+  };
 }
 
 export function registerDesktopTools(): void {
@@ -99,10 +125,10 @@ export function registerDesktopTools(): void {
   });
 
   const shotDefs = [
-    { name: 'screenshot_full', desc: 'Capture the full desktop and return the image without retaining a file.' },
-    { name: 'screenshot_region', desc: 'Capture a user-selected region and return the image without retaining a file.' },
-    { name: 'screenshot_window', desc: 'Capture the active window and return the image without retaining a file.' },
-    { name: 'screenshot_monitor', desc: 'Capture the active monitor and return the image without retaining a file.' },
+    { name: 'screenshot_full', desc: 'Capture the complete virtual desktop. Coordinates are normalized against the full desktop bounds.' },
+    { name: 'screenshot_region', desc: 'Capture a user-selected region and return the complete selected region in-memory.' },
+    { name: 'screenshot_window', desc: 'Capture the complete active window, including tiled/split windows. Use scope="window" for matching normalized pointer coordinates.' },
+    { name: 'screenshot_monitor', desc: 'Capture the complete focused monitor. Use scope="monitor" for matching normalized pointer coordinates.' },
   ];
   for (const d of shotDefs) {
     registerTool({
@@ -113,27 +139,71 @@ export function registerDesktopTools(): void {
       handler: async () => {
         const file = path.join(os.tmpdir(), `my-mcp-shot-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.png`);
         let grimArgs: string[] = [];
+        let coordinateScope: 'desktop' | 'window' | 'monitor' | 'region' = 'desktop';
+        let bounds: { x: number; y: number; width: number; height: number } | null = null;
+        let windowInfo: any = null;
+        let monitorInfo: any = null;
+
         if (d.name === 'screenshot_region') {
           const slurp = await runCmd('slurp', [], { env: sanitizeEnv(), timeout: 120000 });
           if (slurp.code !== 0 || !slurp.stdout.trim()) throw new Error('screenshot_cancelled_or_slurp_failed');
           grimArgs = ['-g', slurp.stdout.trim()];
+          coordinateScope = 'region';
         } else if (d.name === 'screenshot_window') {
           const aw = await hyprctl(['activewindow', '-j']);
+          if (aw.code !== 0) throw new Error(`active_window_query_failed: ${aw.stderr || aw.stdout}`);
           const win = JSON.parse(aw.stdout || '{}');
-          if (!Array.isArray(win.at) || !Array.isArray(win.size)) throw new Error('no_active_window_geometry');
-          grimArgs = ['-g', `${win.at[0]},${win.at[1]} ${win.size[0]}x${win.size[1]}`];
-        } else if (d.name === 'screenshot_monitor') {
-          const monitors = await hyprctl(['monitors', '-j']);
-          const list = JSON.parse(monitors.stdout || '[]');
-          const active = list.find((m: any) => m.focused) || list[0];
-          if (!active?.name) throw new Error('no_active_monitor');
-          grimArgs = ['-o', active.name];
+          if (!Array.isArray(win.at) || !Array.isArray(win.size) || win.size[0] <= 0 || win.size[1] <= 0) throw new Error('no_active_window_geometry');
+          bounds = { x: win.at[0], y: win.at[1], width: win.size[0], height: win.size[1] };
+          windowInfo = { address: win.address, title: win.title, class: win.class, monitor: win.monitor, at: win.at, size: win.size };
+          grimArgs = ['-g', `${bounds.x},${bounds.y} ${bounds.width}x${bounds.height}`];
+          coordinateScope = 'window';
+        } else {
+          const monitorsResult = await hyprctl(['monitors', '-j']);
+          if (monitorsResult.code !== 0) throw new Error(`monitor_query_failed: ${monitorsResult.stderr || monitorsResult.stdout}`);
+          const monitorList = JSON.parse(monitorsResult.stdout || '[]');
+          if (d.name === 'screenshot_monitor') {
+            const active = monitorList.find((m: any) => m.focused) || monitorList[0];
+            if (!active?.name) throw new Error('no_active_monitor');
+            grimArgs = ['-o', active.name];
+            bounds = { x: active.x, y: active.y, width: active.width, height: active.height };
+            monitorInfo = { name: active.name, width: active.width, height: active.height, scale: active.scale || 1, x: active.x, y: active.y };
+            coordinateScope = 'monitor';
+          } else {
+            if (!monitorList.length) throw new Error('no_monitors_available');
+            const left = Math.min(...monitorList.map((m: any) => m.x));
+            const top = Math.min(...monitorList.map((m: any) => m.y));
+            const right = Math.max(...monitorList.map((m: any) => m.x + m.width));
+            const bottom = Math.max(...monitorList.map((m: any) => m.y + m.height));
+            bounds = { x: left, y: top, width: right - left, height: bottom - top };
+            monitorInfo = monitorList.map((m: any) => ({ name: m.name, x: m.x, y: m.y, width: m.width, height: m.height, scale: m.scale || 1 }));
+            coordinateScope = 'desktop';
+          }
         }
+
         try {
           const res = await runCmd('grim', [...grimArgs, file], { env: sanitizeEnv(), maxBuffer: 1024 * 1024 });
           if (res.code !== 0) throw new Error(`screenshot_failed: ${res.stderr || res.stdout}`);
           const data = fs.readFileSync(file).toString('base64');
-          const monitors = await hyprctl(['monitors', '-j']); const monitorList = JSON.parse(monitors.stdout || '[]'); const focusedMonitor = monitorList.find((m: any) => m.focused) || monitorList[0] || null; return { content: [{ type: 'text', text: 'Screenshot captured in native monitor dimensions and returned in-memory; temporary file deleted. For pointer operations, use normalized coordinates 0..10000; do not reuse visually scaled preview pixel coordinates.' }, { type: 'image', data, mimeType: 'image/png' }], structuredContent: { temporaryFileDeleted: true, bytes: Buffer.from(data, 'base64').length, monitor: focusedMonitor ? { name: focusedMonitor.name, width: focusedMonitor.width, height: focusedMonitor.height, scale: focusedMonitor.scale, x: focusedMonitor.x, y: focusedMonitor.y } : null, coordinateMode: 'normalized-0..10000' } };
+          const png = Buffer.from(data, 'base64');
+          const imageWidth = png.readUInt32BE(16);
+          const imageHeight = png.readUInt32BE(20);
+          return {
+            content: [
+              { type: 'text', text: `Screenshot captured at native resolution (${imageWidth}x${imageHeight}); returned in-memory and temporary file deleted. Coordinates are normalized 0..10000 against the reported ${coordinateScope} bounds. For a window screenshot, use mouse_*_normalized with scope="window".` },
+              { type: 'image', data, mimeType: 'image/png' },
+            ],
+            structuredContent: {
+              temporaryFileDeleted: true,
+              bytes: png.length,
+              image: { width: imageWidth, height: imageHeight },
+              coordinateScope,
+              bounds,
+              window: windowInfo,
+              monitor: monitorInfo,
+              coordinateRange: '0..10000',
+            },
+          };
         } finally {
           try { fs.unlinkSync(file); } catch { /* already removed */ }
         }
@@ -199,16 +269,41 @@ export function registerDesktopTools(): void {
     if (res.code !== 0) throw new Error(`input_failed: ${res.stderr || res.stdout}`);
     return res;
   };
-  // Normalized coordinates survive screenshot scaling in split-view UIs.
-  const normalizedPoint = async (x: number, y: number) => {
-    const monitors = await hyprctl(['monitors', '-j']);
-    const list = JSON.parse(monitors.stdout || '[]');
-    const monitor = list.find((m: any) => m.focused) || list[0];
-    if (!monitor || !Number.isFinite(monitor.width) || !Number.isFinite(monitor.height)) throw new Error('monitor_geometry_unavailable');
+  // Coordinate scope must match the screenshot the agent inspected.
+  const normalizedPoint = async (x: number, y: number, scope: 'monitor' | 'window' | 'desktop') => {
+    const monitorsResult = await hyprctl(['monitors', '-j']);
+    if (monitorsResult.code !== 0) throw new Error('monitor_geometry_unavailable: ' + (monitorsResult.stderr || monitorsResult.stdout));
+    const monitors = JSON.parse(monitorsResult.stdout || '[]');
+    if (!monitors.length) throw new Error('monitor_geometry_unavailable');
+
+    let bounds: { x: number; y: number; width: number; height: number };
+    let monitor: any = null;
+    let window: any = null;
+    if (scope === 'window') {
+      const active = await hyprctl(['activewindow', '-j']);
+      if (active.code !== 0) throw new Error('active_window_query_failed: ' + (active.stderr || active.stdout));
+      window = JSON.parse(active.stdout || '{}');
+      if (!Array.isArray(window.at) || !Array.isArray(window.size) || window.size[0] <= 0 || window.size[1] <= 0) throw new Error('no_active_window_geometry');
+      bounds = { x: window.at[0], y: window.at[1], width: window.size[0], height: window.size[1] };
+      monitor = monitors.find((m: any) => m.id === window.monitor) || monitors.find((m: any) => m.focused) || monitors[0];
+    } else if (scope === 'desktop') {
+      const left = Math.min(...monitors.map((m: any) => m.x));
+      const top = Math.min(...monitors.map((m: any) => m.y));
+      const right = Math.max(...monitors.map((m: any) => m.x + m.width));
+      const bottom = Math.max(...monitors.map((m: any) => m.y + m.height));
+      bounds = { x: left, y: top, width: right - left, height: bottom - top };
+    } else {
+      monitor = monitors.find((m: any) => m.focused) || monitors[0];
+      if (!Number.isFinite(monitor.width) || !Number.isFinite(monitor.height)) throw new Error('monitor_geometry_unavailable');
+      bounds = { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height };
+    }
+
     return {
-      x: Math.round((monitor.x || 0) + (x / 10000) * Math.max(0, monitor.width - 1)),
-      y: Math.round((monitor.y || 0) + (y / 10000) * Math.max(0, monitor.height - 1)),
-      monitor: { name: monitor.name, width: monitor.width, height: monitor.height, scale: monitor.scale || 1 },
+      ...normalizedCoordinatesToPoint(bounds, x, y),
+      bounds,
+      scope,
+      monitor: monitor ? { name: monitor.name, width: monitor.width, height: monitor.height, scale: monitor.scale || 1, x: monitor.x, y: monitor.y } : null,
+      window: window ? { address: window.address, title: window.title, at: window.at, size: window.size } : null,
     };
   };
   registerTool({
@@ -247,26 +342,26 @@ export function registerDesktopTools(): void {
   });
   registerTool({
     name: 'mouse_move_normalized',
-    description: 'Move pointer using normalized screenshot coordinates (0..10000). Mapped to focused monitor physical geometry, independent of screenshot scaling or split view.',
-    inputSchema: z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000) }),
+    description: 'Move pointer using normalized screenshot coordinates (0..10000). Set scope="window" after screenshot_window, "monitor" after screenshot_monitor, or "desktop" after screenshot_full.',
+    inputSchema: z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000), scope: z.enum(['monitor', 'window', 'desktop']).default('monitor') }),
     annotations: { destructiveHint: true, openWorldHint: true },
-    handler: async ({ x, y }: any) => {
-      const p = await normalizedPoint(x, y);
+    handler: async ({ x, y, scope }: any) => {
+      const p = await normalizedPoint(x, y, scope);
       await runInput(['mousemove', '--absolute', '-x', String(p.x), '-y', String(p.y)]);
-      return { content: [{ type: 'text', text: `pointer moved normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, physical: { x: p.x, y: p.y }, monitor: p.monitor } };
+      return { content: [{ type: 'text', text: `pointer moved normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, point: { x: p.x, y: p.y }, bounds: p.bounds, scope: p.scope, monitor: p.monitor, window: p.window } };
     },
   });
   registerTool({
     name: 'mouse_click_at_normalized',
-    description: 'Move and click atomically at normalized screenshot coordinates (0..10000), avoiding screenshot scaling and pointer movement races.',
-    inputSchema: z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000), button: z.enum(['left','right','middle']).default('left') }),
+    description: 'Move and click atomically at normalized screenshot coordinates (0..10000). Set scope="window" after screenshot_window, "monitor" after screenshot_monitor, or "desktop" after screenshot_full.',
+    inputSchema: z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000), button: z.enum(['left','right','middle']).default('left'), scope: z.enum(['monitor', 'window', 'desktop']).default('monitor') }),
     annotations: { destructiveHint: true, openWorldHint: true },
-    handler: async ({ x, y, button }: any) => {
-      const p = await normalizedPoint(x, y);
+    handler: async ({ x, y, button, scope }: any) => {
+      const p = await normalizedPoint(x, y, scope);
       const code = button === 'left' ? '0xC0' : button === 'right' ? '0xC1' : '0xC2';
       await runInput(['mousemove', '--absolute', '-x', String(p.x), '-y', String(p.y)]);
       await runInput(['click', code]);
-      return { content: [{ type: 'text', text: `${button} click normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, physical: { x: p.x, y: p.y }, monitor: p.monitor, button } };
+      return { content: [{ type: 'text', text: `${button} click normalized ${x},${y} -> physical ${p.x},${p.y}` }], structuredContent: { normalized: { x, y }, point: { x: p.x, y: p.y }, bounds: p.bounds, scope: p.scope, monitor: p.monitor, window: p.window, button } };
     },
   });
   registerTool({
